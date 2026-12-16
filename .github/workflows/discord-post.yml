@@ -1,0 +1,81 @@
+# Superforce VR Discord bot.
+# When a new folder lands in updates/, this posts its update log in
+# #update-log and its leak pictures in #sneak-peeks. See README.md.
+#
+# It needs two repository secrets (Leo adds them, nobody else sees them):
+#   DISCORD_UPDATES_WEBHOOK  the webhook link of #update-log
+#   DISCORD_LEAKS_WEBHOOK    the webhook link of #sneak-peeks
+#
+# It works for both games (Godot and Unity) and never touches the game code.
+name: Post to Discord
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "updates/**"
+  workflow_dispatch:
+    inputs:
+      folder:
+        description: "Folder to post (like examples/bot-test or updates/unity-0.23.20)"
+        required: true
+        default: examples/bot-test
+
+# one post at a time, so updates come out in order
+concurrency:
+  group: discord-post
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick the folders to post
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_FOLDER: ${{ inputs.folder }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          : > folders.txt
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            f="${INPUT_FOLDER#/}"; f="${f%/}"
+            if ! printf '%s' "$f" | grep -Eq '^(updates|examples)/[A-Za-z0-9._ -]+$' || printf '%s' "$f" | grep -q '\.\.'; then
+              echo "::error::Folder must look like updates/<name> or examples/<name>"; exit 1
+            fi
+            printf '%s\n' "$f" >> folders.txt
+          else
+            if [ -n "${BEFORE:-}" ] && ! printf '%s' "$BEFORE" | grep -Eq '^0+$' && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              git diff --name-only --diff-filter=A "$BEFORE" "$AFTER" > added.txt
+            else
+              git show --name-only --diff-filter=A --format= "$AFTER" > added.txt
+            fi
+            # a folder posts once: when files are first added to it (edits don't repost)
+            grep -E '^updates/[^/]+/' added.txt | cut -d/ -f1-2 | sort -u >> folders.txt || true
+          fi
+          echo "Folders to post:"; cat folders.txt
+          if [ -s folders.txt ]; then echo "any=yes" >> "$GITHUB_OUTPUT"; else echo "any=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Install picture shrinker
+        if: steps.pick.outputs.any == 'yes'
+        run: python3 -m pip install --quiet pillow || echo "Pillow not installed, big pictures will be skipped"
+
+      - name: Post to Discord
+        if: steps.pick.outputs.any == 'yes'
+        env:
+          DISCORD_UPDATES_WEBHOOK: ${{ secrets.DISCORD_UPDATES_WEBHOOK }}
+          DISCORD_LEAKS_WEBHOOK: ${{ secrets.DISCORD_LEAKS_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          mapfile -t folders < folders.txt
+          python3 tools/post_update.py "${folders[@]}"
