@@ -96,3 +96,76 @@ Try a folder without posting anything:
 ```
 python3 tools/post_update.py --dry-run examples/bot-test
 ```
+
+# /link: link your game to Discord
+
+Players press **LINK DISCORD** on the computer in the game, get a random 6-letter code,
+and type `/link CODE` in the server. The game then unlocks an exclusive cosmetic.
+Codes are random, work once and run out after 5 minutes.
+
+How it's built:
+
+- `worker/`: a small bot on Cloudflare Workers (free plan). Discord sends `/link` to it,
+  and the game asks it for codes and for whether the player is linked. Everything is kept
+  in one Durable Object, so a code works the moment the game shows it.
+- `.github/workflows/setup-link-bot.yml` ("Set up /link bot"): puts the bot on Cloudflare,
+  adds the `/link` command to the Discord app and points the app at the bot. It runs by
+  hand from the Actions tab, and again on its own when `worker/` changes. Running it
+  again is safe.
+- `docs/game-link-spec.md`: what the game does (for the Godot and Unity updates).
+
+The update-log and leak posting above keeps working as before; it doesn't use any of this.
+
+## One-time setup (Leo)
+
+Three more secrets, added the same way as the webhooks
+(Settings > Secrets and variables > Actions > New repository secret). Bot tokens and API
+tokens are like passwords: paste them only into GitHub's secrets, never into a chat.
+
+**1. A Discord app for the bot**
+
+```
+discord.com/developers/applications > New Application > name it Superforce Bot > Create
+```
+
+Then on the app's page:
+
+```
+Bot > Reset Token > Yes, do it! > Copy
+```
+
+Secret name:
+
+```
+DISCORD_BOT_TOKEN
+```
+
+**2. A free Cloudflare account** (where the bot runs)
+
+Sign up at dash.cloudflare.com, then open **Workers & Pages** once (it gives your account
+its workers.dev name). On that page, copy your **Account ID**. Secret name:
+
+```
+CLOUDFLARE_ACCOUNT_ID
+```
+
+Then make an API token:
+
+```
+My Profile > API Tokens > Create Token > Edit Cloudflare Workers > Use template > Continue to summary > Create Token > Copy
+```
+
+Secret name:
+
+```
+CLOUDFLARE_API_TOKEN
+```
+
+**3. Start the bot**
+
+```
+Actions > Set up /link bot > Run workflow
+```
+
+When it's green, open the run: its summary shows the game link address and an
+**Add /link to your server** link. Open that link once and pick your server.

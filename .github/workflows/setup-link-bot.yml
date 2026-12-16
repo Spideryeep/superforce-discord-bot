@@ -1,0 +1,147 @@
+# Superforce VR link bot: puts the /link bot online.
+# Run it from the Actions tab: "Set up /link bot" > Run workflow.
+# It deploys worker/ to Cloudflare (free plan), adds the /link command to the
+# Discord app, and points the app at the bot. Running it again is safe.
+#
+# Repository secrets it needs (Leo adds them, nobody else sees them):
+#   DISCORD_BOT_TOKEN      the Discord app's bot token (Developer Portal > Bot > Reset Token)
+#   CLOUDFLARE_API_TOKEN   a Cloudflare API token made from the "Edit Cloudflare Workers" template
+#   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account ID
+name: Set up /link bot
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+
+concurrency:
+  group: link-bot-setup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets
+        id: check
+        run: |
+          missing=""
+          [ -n "$DISCORD_BOT_TOKEN" ] || missing="$missing DISCORD_BOT_TOKEN"
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$missing" ]; then
+            echo "::warning::Not set up yet. Missing secrets:$missing (see README.md)"
+            echo "Missing secrets:$missing. Nothing was changed. See README.md." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the Discord app
+        id: app
+        if: steps.check.outputs.ready == 'yes'
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o app.json -w '%{http_code}' -H "Authorization: Bot $DISCORD_BOT_TOKEN" https://discord.com/api/v10/applications/@me)
+          if [ "$code" != "200" ]; then
+            echo "::error::Discord didn't accept DISCORD_BOT_TOKEN (HTTP $code). Make a new token in the Developer Portal (Bot > Reset Token) and update the secret."
+            exit 1
+          fi
+          echo "id=$(jq -r .id app.json)" >> "$GITHUB_OUTPUT"
+          echo "public_key=$(jq -r .verify_key app.json)" >> "$GITHUB_OUTPUT"
+          echo "Discord app: $(jq -r .name app.json)"
+
+      - name: Put the bot on Cloudflare
+        id: deploy
+        if: steps.check.outputs.ready == 'yes'
+        working-directory: worker
+        run: |
+          set -uo pipefail
+          npx --yes wrangler@4 deploy 2>&1 | tee deploy.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" != "0" ]; then
+            if grep -qi "workers.dev subdomain" deploy.log; then
+              echo "::error::Your Cloudflare account has no workers.dev name yet. Open dash.cloudflare.com > Workers & Pages once (it picks one), then run this again."
+            else
+              echo "::error::Cloudflare deploy failed. Check that CLOUDFLARE_API_TOKEN uses the Edit Cloudflare Workers template and CLOUDFLARE_ACCOUNT_ID is right."
+            fi
+            exit 1
+          fi
+          url=$(grep -oE 'https://superforce-link\.[A-Za-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          if [ -z "$url" ]; then echo "::error::Couldn't find the bot's address in the deploy output"; exit 1; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Give the bot the app's public key
+        if: steps.check.outputs.ready == 'yes'
+        working-directory: worker
+        env:
+          PUBLIC_KEY: ${{ steps.app.outputs.public_key }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PUBLIC_KEY" | npx --yes wrangler@4 secret put DISCORD_PUBLIC_KEY
+          sleep 10
+
+      - name: Add the /link command to Discord
+        if: steps.check.outputs.ready == 'yes'
+        env:
+          APP_ID: ${{ steps.app.outputs.id }}
+        run: |
+          set -euo pipefail
+          cat > commands.json <<'JSON'
+          [{
+            "name": "link",
+            "description": "Link your Superforce VR player to Discord and get the Discord cosmetic",
+            "type": 1,
+            "options": [{
+              "type": 3, "name": "code", "required": true, "min_length": 6, "max_length": 7,
+              "description": "The code from LINK DISCORD on the computer in the game"
+            }]
+          }]
+          JSON
+          code=$(curl -sS -o out.json -w '%{http_code}' -X PUT -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" --data @commands.json "https://discord.com/api/v10/applications/$APP_ID/commands")
+          if [ "$code" != "200" ]; then echo "::error::Discord refused the command (HTTP $code): $(head -c 400 out.json)"; exit 1; fi
+          echo "/link command added"
+
+      - name: Point Discord at the bot
+        if: steps.check.outputs.ready == 'yes'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          for try in 1 2 3; do
+            code=$(curl -sS -o out.json -w '%{http_code}' -X PATCH -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" \
+              --data "{\"interactions_endpoint_url\": \"$URL/interactions\"}" https://discord.com/api/v10/applications/@me)
+            [ "$code" = "200" ] && break
+            echo "Discord couldn't reach the bot yet (HTTP $code), trying again..."; sleep 15
+          done
+          if [ "$code" != "200" ]; then echo "::error::Discord couldn't check the bot (HTTP $code): $(head -c 400 out.json)"; exit 1; fi
+          echo "Discord now sends /link to $URL/interactions"
+
+      - name: Summary
+        if: steps.check.outputs.ready == 'yes'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          APP_ID: ${{ steps.app.outputs.id }}
+        run: |
+          {
+            echo "## /link bot is online"
+            echo ""
+            echo "**Game link address (LINK_API_BASE):** \`$URL\`"
+            echo ""
+            echo "**Add /link to your server (once):** https://discord.com/oauth2/authorize?client_id=$APP_ID&scope=applications.commands"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "LINK_API_BASE=$URL"
+          echo "INSTALL_LINK=https://discord.com/oauth2/authorize?client_id=$APP_ID&scope=applications.commands"
