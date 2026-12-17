@@ -172,7 +172,7 @@ When it's green, open the run: its summary shows the game link address and an
 
 ## "Update soon" post
 
-Leo's rule: whenever he asks for something new to be made in the game, the bot posts exactly **Update soon** in the update-log channel (no ping, no other words).
+Leo's rule: whenever he asks for something new to be made in the game, the bot posts **@everyone Update soon** in the update-log channel (it pings everyone; no other words).
 
 Run the **Post update soon** workflow (Actions tab, or):
 
