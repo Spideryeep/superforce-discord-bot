@@ -1,0 +1,34 @@
+name: Check /link bot
+# Read-only: shows whether /link is registered and how many servers have the app.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+    steps:
+      - name: Check
+        run: |
+          set -euo pipefail
+          [ -n "$DISCORD_BOT_TOKEN" ] || { echo "::error::DISCORD_BOT_TOKEN is missing"; exit 1; }
+          H="Authorization: Bot $DISCORD_BOT_TOKEN"
+          curl -sS -H "$H" "https://discord.com/api/v10/applications/@me" > app.json
+          APP_ID=$(jq -r .id app.json)
+          echo "app id: $APP_ID"
+          echo "servers that added the app (approximate): $(jq -r '.approximate_guild_count // "unknown"' app.json)"
+          echo "interactions url: $(jq -r '.interactions_endpoint_url // "none"' app.json)"
+          echo "install types: $(jq -c '.integration_types_config // {}' app.json)"
+          echo "install params: $(jq -c '.install_params // {}' app.json)"
+          echo "bot public: $(jq -r '.bot_public' app.json)"
+          curl -sS -H "$H" "https://discord.com/api/v10/applications/$APP_ID/commands" > cmds.json
+          echo "global commands: $(jq -c '[.[] | {name, contexts, integration_types, default_member_permissions}]' cmds.json)"
+          curl -sS -H "$H" "https://discord.com/api/v10/users/@me/guilds" > guilds.json
+          echo "servers the bot user is in: $(jq -c 'if type=="array" then [.[] | .name] else . end' guilds.json)"
+          {
+            echo "### /link check"
+            echo "- Servers that added the app: $(jq -r '.approximate_guild_count // "unknown"' app.json)"
+            echo "- /link registered: $(jq -r 'if any(.[]; .name=="link") then "yes" else "no" end' cmds.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
