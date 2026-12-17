@@ -1,0 +1,27 @@
+name: Post update soon
+# Posts exactly "Update soon" in the update-log channel.
+# Run it each time Leo asks for something new in the game.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: discord-post
+  cancel-in-progress: false
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    env:
+      WEBHOOK: ${{ secrets.DISCORD_UPDATES_WEBHOOK }}
+    steps:
+      - name: Post "Update soon"
+        run: |
+          set -euo pipefail
+          [ -n "$WEBHOOK" ] || { echo "::error::DISCORD_UPDATES_WEBHOOK is missing"; exit 1; }
+          body='{"content":"Update soon","username":"Superforce Bot","allowed_mentions":{"parse":[]}}'
+          for try in 1 2 3; do
+            code=$(curl -sS -o out.json -w '%{http_code}' -X POST -H "Content-Type: application/json" --data "$body" "$WEBHOOK?wait=true")
+            [ "$code" = "200" ] && { echo "Posted: Update soon"; exit 0; }
+            echo "Discord answered HTTP $code, trying again..."; sleep 5
+          done
+          echo "::error::Discord refused the post (HTTP $code)"; exit 1

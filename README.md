@@ -169,3 +169,13 @@ Actions > Set up /link bot > Run workflow
 
 When it's green, open the run: its summary shows the game link address and an
 **Add /link to your server** link. Open that link once and pick your server.
+
+## "Update soon" post
+
+Leo's rule: whenever he asks for something new to be made in the game, the bot posts exactly **Update soon** in the update-log channel (no ping, no other words).
+
+Run the **Post update soon** workflow (Actions tab, or):
+
+```
+gh api -X POST repos/Spideryeep/superforce-discord-bot/actions/workflows/post-update-soon.yml/dispatches -f ref=main
+```
