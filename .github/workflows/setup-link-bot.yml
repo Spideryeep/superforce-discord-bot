@@ -121,11 +121,15 @@ jobs:
           URL: ${{ steps.deploy.outputs.url }}
         run: |
           set -euo pipefail
-          for try in 1 2 3; do
+          for i in $(seq 1 20); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' "$URL/")" = "200" ] && break
+            echo "Waiting for $URL to come online..."; sleep 15
+          done
+          for try in 1 2 3 4 5 6; do
             code=$(curl -sS -o out.json -w '%{http_code}' -X PATCH -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" \
               --data "{\"interactions_endpoint_url\": \"$URL/interactions\"}" https://discord.com/api/v10/applications/@me)
             [ "$code" = "200" ] && break
-            echo "Discord couldn't reach the bot yet (HTTP $code), trying again..."; sleep 15
+            echo "Discord couldn't reach the bot yet (HTTP $code), trying again..."; sleep 20
           done
           if [ "$code" != "200" ]; then echo "::error::Discord couldn't check the bot (HTTP $code): $(head -c 400 out.json)"; exit 1; fi
           echo "Discord now sends /link to $URL/interactions"
